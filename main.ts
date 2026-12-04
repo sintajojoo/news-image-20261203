@@ -1,83 +1,106 @@
-// main.ts — news-image-20261203 entry v1 (draft):
-// "The World Today", Thursday 3 December 2026 (37 stories, 7 regions,
-// 13 featured, world map, UTC timeline, numbers strip, DATE CHECK audit).
-// Compiled after the day ended in UTC, Friday 4 December ~13:00 UTC.
-// v2 (revised Friday evening): dates re-verified story by story against
-// primary sources; 9 stories replaced or added, UTC strip and NUMBERS
-// rebuilt, DATE CHECK expanded to 12 items.
+// THE WORLD TODAY — koran satu halaman untuk Kamis, 3 Desember 2026.
 //
-// The front page is pre-rendered (frontpage.html -> entry.png, drawn in
-// code with headless Chromium during the build). This program only
-// validates the image and copies it to the grader output, byte for byte,
-// with no network and no other input. It is deterministic: two runs
-// write identical bytes.
-import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Program kecil ini tidak menggambar apa pun: halaman korannya sudah jadi
+// sebagai entry.png di sebelah file ini. Tugas program hanyalah memastikan
+// berkas itu memang gambar PNG 1024x1024 yang sah, lalu menyalin byte-nya
+// apa adanya ke direktori keluaran make.fun.
+//
+// Seluruh logika memakai pustaka standar Node 22 saja, tanpa jaringan,
+// sehingga dua kali jalan selalu menghasilkan byte yang identik.
 
-const repoDir = dirname(fileURLToPath(import.meta.url));
-const src = join(repoDir, 'entry.png');
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-// Safety: never write into the repo itself (that would overwrite the
-// source entry.png with a copy of itself and hide a real failure).
-if (resolve(outDir) === resolve(repoDir)) {
-  throw new Error('MAKEFUN_OUTPUT_DIR must not be the repo directory');
-}
-const out = join(outDir, 'entry.png');
+// Tanda tangan resmi setiap berkas PNG: delapan byte pertama.
+const PNG_SIGNATURE = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
 
-// --- validate the source PNG before writing anything ---
-const buf = readFileSync(src);
+const MAX_FILE_BYTES = 1024 * 1024; // 1 MiB
+const WANTED_WIDTH = 1024;
+const WANTED_HEIGHT = 1024;
 
-// PNG magic: 89 50 4E 47 0D 0A 1A 0A
-const MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-if (buf.length < 33 || !buf.subarray(0, 8).equals(MAGIC)) {
-  throw new Error('entry.png: bad PNG magic');
+function abort(reason: string): never {
+  console.error(`main.ts: ${reason}`);
+  process.exit(1);
 }
 
-// Size limit: at most 1 MiB.
-if (buf.length > 1024 * 1024) {
-  throw new Error(`entry.png: ${buf.length} bytes exceeds the 1 MiB limit`);
+// --- Lokasi berkas -------------------------------------------------------
+const folderHere = dirname(fileURLToPath(import.meta.url));
+const sourceFile = join(folderHere, "entry.png");
+
+const outDirRaw = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const outDir = resolve(outDirRaw);
+
+if (resolve(folderHere) === outDir) {
+  abort(
+    `direktori keluaran ${outDir} sama dengan direktori sumber — penulisan dibatalkan agar entry.png tidak tertimpa`,
+  );
 }
 
-// IHDR: width 1024, height 1024, bit depth 8, colour type 2 or 6.
-const width = buf.readUInt32BE(16);
-const height = buf.readUInt32BE(20);
-const bitDepth = buf[24];
-const colourType = buf[25];
-if (width !== 1024 || height !== 1024) {
-  throw new Error(`entry.png: dimensions ${width}x${height}, expected 1024x1024`);
-}
-if (bitDepth !== 8 || (colourType !== 2 && colourType !== 6)) {
-  throw new Error(`entry.png: bit depth ${bitDepth}, colour type ${colourType}`);
+if (!existsSync(sourceFile)) {
+  abort(`entry.png tidak ditemukan di ${folderHere}`);
 }
 
-// Chunk chain: walk every chunk to the IEND trailer.
-let off = 8;
-let sawIEND = false;
-while (off + 12 <= buf.length) {
-  const len = buf.readUInt32BE(off);
-  const type = buf.toString('ascii', off + 4, off + 8);
-  if (len > buf.length) throw new Error(`entry.png: chunk ${type} overruns file`);
-  off += 12 + len;
-  if (type === 'IEND') {
-    sawIEND = true;
-    break;
-  }
-}
-if (!sawIEND || off !== buf.length) {
-  throw new Error('entry.png: no clean IEND trailer');
+const picture = readFileSync(sourceFile);
+
+// --- Validasi ------------------------------------------------------------
+if (picture.length < 8 + 25) {
+  abort(
+    `entry.png terlalu kecil (${picture.length} byte) untuk sebuah PNG yang sah`,
+  );
 }
 
-// --- write the byte-identical copy ---
+if (!picture.subarray(0, 8).equals(PNG_SIGNATURE)) {
+  abort("entry.png bukan PNG: delapan byte pertama tidak cocok dengan magic PNG");
+}
+
+if (picture.length > MAX_FILE_BYTES) {
+  abort(
+    `entry.png berukuran ${picture.length} byte, melebihi batas ${MAX_FILE_BYTES} byte (1 MiB)`,
+  );
+}
+
+// Chunk pertama adalah IHDR: panjang 13 byte, lalu empat byte nama chunk,
+// lalu isinya — lebar di byte 16-19, tinggi di byte 20-23 (big-endian),
+// kedalaman bit di byte 24, tipe warna di byte 25.
+const firstChunkLength = picture.readUInt32BE(8);
+const firstChunkName = picture.subarray(12, 16).toString("ascii");
+if (firstChunkLength !== 13 || firstChunkName !== "IHDR") {
+  abort(
+    `chunk pertama entry.png adalah ${firstChunkName} (${firstChunkLength} byte), harus IHDR 13 byte`,
+  );
+}
+
+const width = picture.readUInt32BE(16);
+const height = picture.readUInt32BE(20);
+const bitDepth = picture[24];
+const colourType = picture[25];
+
+if (width !== WANTED_WIDTH || height !== WANTED_HEIGHT) {
+  abort(
+    `dimensi entry.png ${width}x${height}, harus tepat ${WANTED_WIDTH}x${WANTED_HEIGHT}`,
+  );
+}
+
+if (bitDepth !== 8) {
+  abort(`kedalaman bit entry.png adalah ${bitDepth}, harus 8`);
+}
+
+if (colourType !== 2 && colourType !== 6) {
+  abort(
+    `tipe warna entry.png adalah ${colourType}, harus 2 (RGB) atau 6 (RGBA)`,
+  );
+}
+
+// --- Tulis byte tanpa perubahan ------------------------------------------
 mkdirSync(outDir, { recursive: true });
-writeFileSync(out, buf);
+const destination = join(outDir, "entry.png");
+writeFileSync(destination, picture);
 
-// --- prove the copy is byte-identical ---
-const back = readFileSync(out);
-if (!back.equals(buf)) {
-  throw new Error('entry.png: output differs from source');
-}
-const sha = createHash('sha256').update(buf).digest('hex');
-console.log(`wrote ${out} (${buf.length} bytes, sha256 ${sha})`);
+const digest = createHash("sha256").update(picture).digest("hex");
+console.log(`output: ${destination}`);
+console.log(`bytes: ${picture.length}`);
+console.log(`sha256: ${digest}`);
